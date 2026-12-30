@@ -6,6 +6,8 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 DOCS_DIR = BASE_DIR / "data" / "documents"
 INDEX_DIR = BASE_DIR / "data" / "vector_store"
+SAMPLE_DOCS_DIR = BASE_DIR / "sample_docs"
+MAX_QUESTIONS_PER_SESSION = int(os.getenv("MAX_QUESTIONS_PER_SESSION", 5))
 load_dotenv(BASE_DIR / ".env")  # reads GROQ_API_KEY from the .env file
 
 # ---- Embeddings (free, runs locally) ----

@@ -7,7 +7,7 @@ import streamlit as st
 
 from rag import config
 from rag.llm import get_llm
-from rag.loader import SUPPORTED_EXTENSIONS
+from rag.loader import SUPPORTED_EXTENSIONS, list_documents
 from rag.pipeline import RAGPipeline
 from rag.prompts import NOT_FOUND
 from rag.vector_store import build_session_index, get_embeddings
@@ -97,6 +97,14 @@ def load_embeddings():
 def load_llm(backend: str, model: str):
     return get_llm(backend, model)
 
+@st.cache_resource(show_spinner="Loading sample documents…")
+def load_sample_kb():
+    """Index the sample PDFs once; shared read-only by all visitors."""
+    paths = list_documents(config.SAMPLE_DOCS_DIR)
+    if not paths:
+        return None, None
+    return build_session_index(load_embeddings(), [(p.name, p.read_bytes()) for p in paths])
+
 
 # ---------- helpers ----------
 def build_my_knowledge_base(files) -> None:
@@ -110,6 +118,7 @@ def build_my_knowledge_base(files) -> None:
             return
     st.session_state.vector_db = db
     st.session_state.kb_stats = stats
+    st.session_state.using_samples = False
     for err in stats["errors"]:
         st.warning(f"Skipped {err}")
 
@@ -126,15 +135,27 @@ def render_sources(sources: list[dict]) -> None:
             labels.append(label)
     st.markdown("**Sources:**\n" + "\n".join(f"- {label}" for label in labels))
 
+def quota_text() -> str:
+    left = max(0, config.MAX_QUESTIONS_PER_SESSION - st.session_state.questions_used)
+    return f"🎟️ Demo questions left: **{left}** of {config.MAX_QUESTIONS_PER_SESSION}"
 
 # ---------- state ----------
 if "messages" not in st.session_state:
     st.session_state.messages = []
-
+if "questions_used" not in st.session_state:
+    st.session_state.questions_used = 0
+if "vector_db" not in st.session_state:
+    sample_db, sample_stats = load_sample_kb()
+    if sample_db is not None:
+        st.session_state.vector_db = sample_db
+        st.session_state.kb_stats = sample_stats
+        st.session_state.using_samples = True
 
 # ---------- sidebar ----------
 with st.sidebar:
     st.header("⚙️ Settings")
+    quota_slot = st.empty()
+    quota_slot.markdown(quota_text())
 
     backend = config.LLM_BACKEND  # "groq"
     
@@ -200,6 +221,12 @@ vector_db = st.session_state.get("vector_db")
 if vector_db is None:
     st.info("Upload your own PDF, DOCX, PPTX or TXT files in the sidebar and click "
             "**Build my knowledge base**. Your files stay private to you.") 
+    
+if st.session_state.get("using_samples"):
+    st.info("👋 Demo mode: two sample documents are loaded, so you can try the suggested "
+            f"questions right away ({config.MAX_QUESTIONS_PER_SESSION} questions per visitor). "
+            "You can also upload your own files in the sidebar.")
+    
 if not st.session_state.messages:
     st.markdown('<div class="welcome">👋 <b>Welcome!</b> Type a question below, or pick a '
                 'suggested question from the sidebar to get started.</div>', unsafe_allow_html=True)
@@ -221,14 +248,23 @@ if prompt and prompt.strip():
 
     with st.chat_message("assistant"):
         sources: list[dict] = []
+        
         if vector_db is None:
             answer = "Please build the knowledge base first (see the sidebar)."
+            st.markdown(answer)
+            
+        elif st.session_state.questions_used >= config.MAX_QUESTIONS_PER_SESSION:
+            answer = ("You've used all the demo questions for this session. To keep exploring, "
+                      "run the app yourself from the GitHub repo with your own free Groq key.")
             st.markdown(answer)
         else:
             pipeline = RAGPipeline(vector_db, load_llm(backend, model))
             response = pipeline.ask(prompt, top_k=top_k, temperature=temperature)
             if response.stream is not None:
                 answer = str(st.write_stream(response.stream))
+                if "The language model failed" not in answer:
+                    st.session_state.questions_used += 1
+                    quota_slot.markdown(quota_text())
                 failed = "The language model failed" in answer
                 if NOT_FOUND not in answer and not failed:
                     sources = [{**asdict(s), "snippet": s.snippet} for s in response.sources]
